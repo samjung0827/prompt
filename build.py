@@ -8,6 +8,8 @@
       --at 은 그 편의 발행 시각이다. 그 시각 전에는 페이지에 보이지 않는다.
   python -X utf8 build.py remove <편 id>
       그 편을 prompts.json 에서 빼고 index.html 을 다시 만든다(발행이 보류·취소된 편).
+  어느 명령이든 끝에 --push 를 붙이면 공개 저장소(samjung0827/prompt)에 올린다.
+  페이지 주소: https://samjung0827.github.io/prompt/
 
 이 폴더의 내용은 누구나 볼 수 있는 곳에 올라간다. 그래서 이메일, 전화번호, 열쇠처럼 보이는
 글이 들어 있으면 넣지 않고 멈춘다.
@@ -16,6 +18,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -202,7 +205,43 @@ def build():
     return len(items)
 
 
+def git(*args, check=True):
+    r = subprocess.run(["git", "-C", HERE] + list(args), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if check and r.returncode != 0:
+        sys.exit("git %s 실패: %s" % (args[0], (r.stderr or r.stdout).strip()[:300]))
+    return r
+
+
+def sync_down():
+    """올리기 전에 공개 저장소의 최신 내용으로 맞춘다. 서로 다르게 고쳐져 있으면 아무것도 바꾸지 않고 멈춘다."""
+    git("fetch", "-q", "origin", "main")
+    r = git("merge", "-q", "--ff-only", "origin/main", check=False)
+    if r.returncode != 0:
+        sys.exit("멈췄습니다: 이 폴더와 공개 저장소의 내용이 서로 다르게 고쳐져 있습니다. 아무것도 바꾸지 않았습니다.")
+
+
+def push(note):
+    """바뀐 것을 공개 저장소에 올린다. 작성자 주소가 noreply 가 아니면 멈춘다(개인 이메일이 공개 기록에 남지 않게)."""
+    email = git("config", "user.email", check=False).stdout.strip()
+    if not email.endswith("@users.noreply.github.com"):
+        sys.exit("올리지 않았습니다: 이 폴더의 git 작성자 주소가 noreply 주소가 아닙니다.")
+    git("add", "-A")
+    if not git("status", "--porcelain").stdout.strip():
+        print("올릴 것이 없습니다(공개 저장소와 같습니다).")
+        return
+    git("commit", "-q", "-m", "Prompt page: %s" % note)
+    r = git("push", "-q", "origin", "HEAD:main", check=False)
+    if r.returncode != 0:
+        sys.exit("올리지 못했습니다(이 컴퓨터에는 저장됨, 다음에 다시 올리면 됩니다): %s" % (r.stderr or r.stdout).strip()[:300])
+    print("공개 저장소에 올렸습니다. 1~2분 뒤 페이지에 보입니다: https://samjung0827.github.io/prompt/")
+
+
 def main(argv):
+    do_push = "--push" in argv
+    argv = [a for a in argv if a != "--push"]
+    if do_push:
+        sync_down()
+    note = "rebuild"
     if len(argv) >= 2 and argv[0] == "add":
         at = url = None
         rest = argv[2:]
@@ -214,6 +253,7 @@ def main(argv):
         if not at:
             sys.exit("--at <발행 시각> 이 필요합니다.")
         item = add(argv[1], at, url)
+        note = "add %s" % item["id"]
         print("넣었습니다: %s (%s)" % (item["id"], item["at"]))
     elif len(argv) == 2 and argv[0] == "remove":
         items = load()
@@ -221,10 +261,13 @@ def main(argv):
         if len(kept) == len(items):
             sys.exit("그런 편이 없습니다: %s" % argv[1])
         save(kept)
+        note = "remove %s" % argv[1]
         print("뺐습니다: %s" % argv[1])
     elif argv:
         sys.exit(__doc__)
     print("index.html 을 만들었습니다: 프롬프트 %d개" % build())
+    if do_push:
+        push(note)
 
 
 if __name__ == "__main__":
